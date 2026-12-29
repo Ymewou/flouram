@@ -1,0 +1,71 @@
+name: Build flouram
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: flouram-build
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      TELEGRAM_COMMIT: 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check files and secrets
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          fail=0
+          for f in flouram_patch.py avatar.png icon_background.png icon_foreground.png icon_mono.png splash.png notification.png; do
+            if [ ! -f "$f" ]; then echo "::error::Нет файла $f в корне репозитория"; fail=1; fi
+          done
+          if [ -z "$TG_API_ID" ]; then echo "::error::Не добавлен секрет TG_API_ID"; fail=1; fi
+          if [ -z "$TG_API_HASH" ]; then echo "::error::Не добавлен секрет TG_API_HASH"; fail=1; fi
+          exit $fail
+
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Download Telegram sources
+        run: |
+          git init tg && cd tg
+          git remote add origin https://github.com/DrKLO/Telegram.git
+          git fetch --depth 1 origin "$TELEGRAM_COMMIT"
+          git checkout FETCH_HEAD
+          git submodule update --init --recursive --depth 1
+
+      - name: Apply flouram changes
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: python3 flouram_patch.py tg
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK parts
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      - name: Build APK
+        working-directory: tg
+        run: ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flouram-apk
+          path: tg/TMessagesProj_App/build/outputs/apk/**/*.apk
+          if-no-files-found: error
